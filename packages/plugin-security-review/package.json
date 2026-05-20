@@ -38,7 +38,7 @@
     "@inquirer/input": "^5.0.12",
     "@inquirer/select": "^5.1.4",
     "@oclif/core": "^4.11.1",
-    "@salesforce/core": "^8.29.0",
+    "@salesforce/core": "^8.30.4",
     "@salesforce/sf-plugins-core": "^12.2.13",
     "execa": "^9",
     "yaml": "^2.8.4"
