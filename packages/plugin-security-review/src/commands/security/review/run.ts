@@ -94,7 +94,7 @@ Always emits four files to --output-dir:
   - report.md     — Markdown rendering of the report
   - report.html   — printable HTML rendering of the report
 
-No network calls beyond \`sf\` itself. No data leaves your machine.
+Evidence collection and scoring happen locally; reports are written under --output-dir.
 `.trim();
 
   public static override readonly examples = [
@@ -177,10 +177,47 @@ No network calls beyond \`sf\` itself. No data leaves your machine.
     this.log('✓ Preflight passed.');
     await debug.event('preflight', 'ok');
 
-    // 1.5. Questionnaire — interactive (TTY default), file (--questionnaire),
-    //      or skipped (--no-questionnaire). Runs before the scan so the
-    //      operator does the attentive part first; the long evidence
-    //      collection happens after they can walk away.
+    // 1.5. Resolve upload mode. Runs before the questionnaire so explicit
+    //      --upload misuse (no creds, or no --client-email) fails fast, and
+    //      so the auto-detect-degrade warning prints before the operator
+    //      commits to answering questions.
+    const explicitUpload = flags.upload;
+    const creds = await loadCredentials();
+    let uploadMode: 'local' | 'upload' =
+      explicitUpload === true
+        ? 'upload'
+        : explicitUpload === false
+          ? 'local'
+          : creds
+            ? 'upload'
+            : 'local';
+
+    if (uploadMode === 'upload' && !creds) {
+      // Only reachable via explicit --upload.
+      throw new Error(
+        '--upload was requested but no consultant credentials are stored. Run `sf security review login` first, or omit --upload to run locally.',
+      );
+    }
+    if (uploadMode === 'upload' && !flags['client-email']) {
+      if (explicitUpload === true) {
+        // Explicit intent + missing required input — keep the hard error.
+        throw new Error(
+          '--client-email is required when --upload is set. Pass --client-email <email>, or omit --upload to run locally.',
+        );
+      }
+      // Auto-detected from stored creds, but no email provided. Degrade to local.
+      this.log(
+        '⚠ Stored consultant credentials were detected, but --client-email was not provided.',
+      );
+      this.log('  Falling back to local-only mode. Pass --client-email <email> to also upload.');
+      uploadMode = 'local';
+      await debug.event('upload', 'auto_downgrade_no_email');
+    }
+
+    // 2. Questionnaire — interactive (TTY default), file (--questionnaire),
+    //    or skipped (--no-questionnaire). Runs after upload-mode resolution
+    //    but before the scan, so the operator does the attentive part first;
+    //    the long evidence collection happens after they can walk away.
     let answers: AnswerSet | null = null;
     let questionnaireMode: 'interactive' | 'file' | 'skipped';
     if (flags['no-questionnaire']) {
@@ -218,40 +255,6 @@ No network calls beyond \`sf\` itself. No data leaves your machine.
       mode: questionnaireMode,
       answer_count: answers ? Object.keys(answers).length : 0,
     });
-
-    // 2. Resolve upload mode.
-    const explicitUpload = flags.upload;
-    const creds = await loadCredentials();
-    let uploadMode: 'local' | 'upload' =
-      explicitUpload === true
-        ? 'upload'
-        : explicitUpload === false
-          ? 'local'
-          : creds
-            ? 'upload'
-            : 'local';
-
-    if (uploadMode === 'upload' && !creds) {
-      // Only reachable via explicit --upload.
-      throw new Error(
-        '--upload was requested but no consultant credentials are stored. Run `sf security review login` first, or omit --upload to run locally.',
-      );
-    }
-    if (uploadMode === 'upload' && !flags['client-email']) {
-      if (explicitUpload === true) {
-        // Explicit intent + missing required input — keep the hard error.
-        throw new Error(
-          '--client-email is required when --upload is set. Pass --client-email <email>, or omit --upload to run locally.',
-        );
-      }
-      // Auto-detected from stored creds, but no email provided. Degrade to local.
-      this.log(
-        '⚠ Stored consultant credentials were detected, but --client-email was not provided.',
-      );
-      this.log('  Falling back to local-only mode. Pass --client-email <email> to also upload.');
-      uploadMode = 'local';
-      await debug.event('upload', 'auto_downgrade_no_email');
-    }
     await debug.event(
       'cli',
       'scan_started',
