@@ -80,7 +80,7 @@ export type SecurityReviewRunResult = {
 
 export default class SecurityReviewRun extends SfCommand<SecurityReviewRunResult> {
   public static override readonly summary =
-    'Run a Salesforce security review against a target org. Outputs findings.json + report.json locally; optionally also uploads to the HelloMavens scoring backend.';
+    'Run a Salesforce security review against a target org. Outputs findings.json + a scored report locally.';
 
   public static override readonly description = `
 Runs preflight checks (sf CLI installed, target org authed), collects
@@ -88,41 +88,34 @@ evidence (SOQL bundle + Health Check + Limits + Metadata API by default;
 --include-code-analyzer adds the slow Code Analyzer subprocess), and
 scores the bundle locally with the open-source engine.
 
-Always emits two files to --output-dir:
+Always emits four files to --output-dir:
   - findings.json — the EvidenceBundle (raw evidence per source)
   - report.json   — the ScoredReport (per-control verdicts + overall grade)
+  - report.md     — Markdown rendering of the report
+  - report.html   — printable HTML rendering of the report
 
-Default upload mode auto-detects: if you've previously run
-\`sf security review login\` and have stored consultant credentials,
-the bundle is also uploaded to the HelloMavens scoring backend for a
-branded report. If you don't have credentials, no upload is attempted.
-Pass --no-upload to force local-only even when credentials exist.
-
-If you're not a HelloMavens consultant: run with default flags. You'll
-get findings.json + report.json in your current directory. No login
-required, no upload, no email.
+Evidence collection and scoring happen locally; reports are written under --output-dir.
 `.trim();
 
   public static override readonly examples = [
     '$ sf security review run --target-org client-prod',
     '$ sf security review run --target-org client-prod --output-dir ./reports/2026-q2',
-    '$ sf security review run --target-org client-prod --no-upload',
     '$ sf security review run --target-org client-prod --include-code-analyzer',
-    '$ sf security review run --target-org client-prod --upload --client-email contact@client.com',
   ];
 
   public static override readonly flags = {
     'target-org': Flags.requiredOrg(),
     'client-email': Flags.string({
-      summary:
-        'Customer email the report will be issued to. Required when --upload is set (explicit or auto-detected).',
+      summary: 'Customer email the report will be issued to. HelloMavens-consultant flag.',
       required: false,
+      hidden: true,
     }),
     upload: Flags.boolean({
       summary:
-        'Upload the bundle to the HelloMavens scoring backend (requires `sf security review login`). Auto-detected from stored credentials when unset; pass --no-upload to force local-only.',
+        'Upload the bundle to the HelloMavens scoring backend. HelloMavens-consultant flag; auto-detected from stored credentials when unset.',
       allowNo: true,
       required: false,
+      hidden: true,
     }),
     'output-dir': Flags.directory({
       summary:
@@ -184,10 +177,47 @@ required, no upload, no email.
     this.log('✓ Preflight passed.');
     await debug.event('preflight', 'ok');
 
-    // 1.5. Questionnaire — interactive (TTY default), file (--questionnaire),
-    //      or skipped (--no-questionnaire). Runs before the scan so the
-    //      operator does the attentive part first; the long evidence
-    //      collection happens after they can walk away.
+    // 1.5. Resolve upload mode. Runs before the questionnaire so explicit
+    //      --upload misuse (no creds, or no --client-email) fails fast, and
+    //      so the auto-detect-degrade warning prints before the operator
+    //      commits to answering questions.
+    const explicitUpload = flags.upload;
+    const creds = await loadCredentials();
+    let uploadMode: 'local' | 'upload' =
+      explicitUpload === true
+        ? 'upload'
+        : explicitUpload === false
+          ? 'local'
+          : creds
+            ? 'upload'
+            : 'local';
+
+    if (uploadMode === 'upload' && !creds) {
+      // Only reachable via explicit --upload.
+      throw new Error(
+        '--upload was requested but no consultant credentials are stored. Run `sf security review login` first, or omit --upload to run locally.',
+      );
+    }
+    if (uploadMode === 'upload' && !flags['client-email']) {
+      if (explicitUpload === true) {
+        // Explicit intent + missing required input — keep the hard error.
+        throw new Error(
+          '--client-email is required when --upload is set. Pass --client-email <email>, or omit --upload to run locally.',
+        );
+      }
+      // Auto-detected from stored creds, but no email provided. Degrade to local.
+      this.log(
+        '⚠ Stored consultant credentials were detected, but --client-email was not provided.',
+      );
+      this.log('  Falling back to local-only mode. Pass --client-email <email> to also upload.');
+      uploadMode = 'local';
+      await debug.event('upload', 'auto_downgrade_no_email');
+    }
+
+    // 2. Questionnaire — interactive (TTY default), file (--questionnaire),
+    //    or skipped (--no-questionnaire). Runs after upload-mode resolution
+    //    but before the scan, so the operator does the attentive part first;
+    //    the long evidence collection happens after they can walk away.
     let answers: AnswerSet | null = null;
     let questionnaireMode: 'interactive' | 'file' | 'skipped';
     if (flags['no-questionnaire']) {
@@ -225,29 +255,6 @@ required, no upload, no email.
       mode: questionnaireMode,
       answer_count: answers ? Object.keys(answers).length : 0,
     });
-
-    // 2. Resolve upload mode.
-    const explicitUpload = flags.upload;
-    const creds = await loadCredentials();
-    const uploadMode: 'local' | 'upload' =
-      explicitUpload === true
-        ? 'upload'
-        : explicitUpload === false
-          ? 'local'
-          : creds
-            ? 'upload'
-            : 'local';
-
-    if (uploadMode === 'upload' && !creds) {
-      throw new Error(
-        '--upload was requested but no consultant credentials are stored. Run `sf security review login` first, or pass --no-upload to run locally.',
-      );
-    }
-    if (uploadMode === 'upload' && !flags['client-email']) {
-      throw new Error(
-        '--client-email is required when uploading. Pass --client-email <email> or --no-upload to skip the upload step.',
-      );
-    }
     await debug.event(
       'cli',
       'scan_started',
