@@ -61,7 +61,7 @@
   },
   "devDependencies": {
     "smol-toml": "^1.4.2",
-    "tsx": "^4.19.2",
+    "tsx": "^4.22.4",
     "yaml": "^2.8.4"
   },
   "publishConfig": {
